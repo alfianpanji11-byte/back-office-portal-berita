@@ -1,0 +1,204 @@
+<?php
+
+    class beritaController{
+
+        private $buildParameterKoneksi;
+        private $koneksi;
+        private $old_db;
+        private $new_db;
+        private $locker;
+        private $model;
+        private $model_user;
+        private $model_kategori;
+        private $upload_file_service;
+
+
+        public function __construct() {
+            $this->locker                = new lock_data();
+            $this->model                 = new beritaModel();
+            $this->model_user            = new UserModel();
+            $this->model_kategori        = new KategoriModel();
+            $this->buildParameterKoneksi = new connectionDB();
+            $this->upload_file_service   = new FileUploadService();
+
+            $params = $this->buildParameterKoneksi->buildParameter();
+            $hostname = $params['hostname'];
+            $username = $params['username'];
+            $password = $params['password'];
+            $database = $params['database'];
+            
+            // production. (Please check file config in directory include before run on production)
+            // $this->koneksi = authDatabase(
+            //      //server
+            //      $this->locker->useDecrypt($hostname), 
+                
+            //      // username
+            //      $this->locker->useDecrypt($username),
+                
+            //      // password 
+            //      $this->locker->useDecrypt($password),
+    
+            //      // database
+            //      $this->locker->useDecrypt($database)
+            // );
+
+            // development
+            $this->old_db = authDatabase('','','','');
+            if (!$this->old_db) {
+                throw new Exception('Failed to connect to database'); // Or handle the error differently
+            }
+            
+            $this->new_db = authDatabase('','','','');
+            if (!$this->new_db) {
+                throw new Exception('Failed to connect to database'); // Or handle the error differently
+            }
+        }
+            // for option formulir infografis 
+        public function get_all_data_kategori($type = 'artikel'){
+            $data   = $this->model_kategori->read_by_type($this->new_db, $type);
+            $result = array('code' => 200, 'data' => $data['data']);
+            return $result;
+        }
+
+        public function get_all_data_berita(){
+            $data   = $this->model->read_all($this->new_db);
+            $result = array('code' => 200, 'data' => $data['data']);
+            return $result;
+        }
+
+        public function get_all_data_user(){
+            $data   = $this->model_user->read_all($this->new_db);
+            $result = array('code' => 200, 'data' => $data['data']);
+            return $result;
+        }
+
+        public function get_data_berita_by_id($id_berita){
+            $data   = $this->model->read_by_id($this->new_db, $id_berita);
+            $result = array('code' => 200, 'data' => $data['data']);
+            return $result;
+        }
+
+        public function add_new_data($data) {
+            $this->new_db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+            $allowed_keys = ['catID', 'slug', 'judul', 'penulisID', 'redakturID', 'isi', 'tanggal', 'tanggal_post', 'jam', 'img', 'publish', 'viewed'];
+
+            $data['slug'] = $slug;
+            $data['tanggal_post'] = $data['tanggal_post'] ?? date('Y-m-d'); // Set default tanggal_post jika tidak ada
+            $data['viewed'] = 0; // Set default viewed jika tidak ada
+
+            $filteredData = array_intersect_key($data, array_flip($allowed_keys));
+            $setClause    = buildClausa($filteredData, false);
+
+            // 1. Ambil data file ke variabel terpisah agar mudah dibaca
+            $fileData = $_FILES['img'];
+            
+            // 2. Persiapan parameter upload
+            $path               = rootPath() . '/database/file/berita/';
+            $filename           = str_replace(' ', '-', strtolower($data['judul'])) . '_' .date('YmdHis') . '.' . pathinfo($fileData['name'], PATHINFO_EXTENSION); 
+            $max_size           = 5 * 1024 * 1024; // 5 MB
+            $allowed_extensions = ['png','jpeg','jpg']; // Biasakan lowercase untuk pengecekan
+
+            // 3. Eksekusi Upload
+            $upload_result = $this->upload_file_service->execute($fileData, $path, $filename, $max_size, $allowed_extensions);
+            
+            // Cegah proses ke database jika upload gagal
+            if (!$upload_result['success']) {
+                return $upload_result; 
+            }
+
+            // 4. Persiapan Eksekusi Database
+            // Timpa array file dengan string nama file (aman dilakukan di sini)
+            $data['img'] = $filename;
+            
+            $filteredData = array_intersect_key($data, array_flip($allowed_keys));
+            $setClause    = buildClausa($filteredData, false);
+
+            try {
+                // 5. Eksekusi Database
+                $execute = $this->model->insert_data($this->new_db, $setClause['column'], $setClause['clause'], $setClause['value']);
+                
+                // Jika database mengembalikan code selain 200 (error dari model)
+                if($execute['code'] != 200){
+                    // ROLLBACK: Panggil dari service. Ia ingat path-nya dari proses upload di langkah 3
+                    $this->upload_file_service->rollback();
+                    return $execute;
+                }
+
+                return ['code' => 200, 'message' => 'Berhasil! Data berhasil ditambahkan.', 'data' => $execute['data']];
+
+            } catch (Throwable $e) {
+                // ROLLBACK: Jika terjadi fatal error/exception pada query
+                $this->upload_file_service->rollback();
+                
+                return ['code' => 500, 'message' => 'Terjadi kesalahan sistem: ' . $e->getMessage()];
+            }
+        }
+        
+      public function update_data($data, $id_data) {
+    $this->new_db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+    // 1. Tangani file upload jika ada file baru
+    if (isset($_FILES['img']) && $_FILES['img']['error'] === UPLOAD_ERR_OK) {
+        $fileData = $_FILES['img'];
+        $path = rootPath() . '/database/file/berita/';
+        $filename = str_replace(' ', '-', strtolower($data['judul'])) . '_' . date('YmdHis') . '.' . pathinfo($fileData['name'], PATHINFO_EXTENSION);
+        $max_size = 5 * 1024 * 1024;
+        $allowed_extensions = ['png', 'jpeg', 'jpg'];
+
+        $upload_result = $this->upload_file_service->execute($fileData, $path, $filename, $max_size, $allowed_extensions);
+        
+        if ($upload_result['success']) {
+            $data['img'] = $filename;
+        }
+    }
+
+    // 2. Generate slug jika judul diubah
+    if (isset($data['judul'])) {
+        $data['slug'] = generateSlug($data['judul']);
+    }
+
+    // 3. Normalisasi input 'Viewed' (huruf besar) menjadi 'viewed' (huruf kecil)
+    if (isset($data['Viewed'])) {
+        $data['viewed'] = $data['Viewed'];
+        unset($data['Viewed']);
+    }
+
+    // 4. Batasi field yang diizinkan
+    $allowed_keys = [
+        'catID', 'penulisID', 'redakturID', 'slug', 'judul', 'isi', 'tanggal', 'tanggal_post', 'jam', 'img', 'publish', 'viewed'
+    ];
+
+    $filteredData = array_intersect_key($data, array_flip($allowed_keys));
+
+    // 5. Kirim ke model
+    $execute = $this->model->update_data($this->new_db, $filteredData, $id_data);
+    
+    if ($execute['code'] != 200) {
+        return array('code' => 500, 'message' => '[1] ' . ($execute['message'] ?? 'Kesalahan database'), 'data' => '');
+    }
+
+    return array('code' => 200, 'message' => 'Berhasil! Data berhasil diupdate.', 'data' => $execute['data']);
+}
+
+        public function delete_data_berita($id_berita){
+            $data_berita = $this->model->read_by_id($this->new_db, $id_berita);
+            $path           = rootPath() . '/database/file/berita/';
+
+            // Hapus file fisik jika ada
+            if(!empty($data_berita['data']['file'])){
+                $file_path = $path . $data_berita['data']['file'];
+                if(file_exists($file_path)){
+                    unlink($file_path);
+                }
+            }
+
+            $data   = $this->model->delete_data($this->new_db, $id_berita);
+            $result = $data;
+            return $result;
+        }
+
+    }
+
+
+?>
